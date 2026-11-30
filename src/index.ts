@@ -48,7 +48,13 @@ async function handleDarazCallback(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const returnedState = url.searchParams.get("state");
-  const savedState = await bindings.DARAZ_TOKENS.get("daraz_oauth_state");
+  const stateKey = returnedState
+  ? `daraz_oauth_state:${returnedState}`
+  : null;
+
+const savedState = stateKey
+  ? await bindings.DARAZ_TOKENS.get(stateKey)
+  : null;
 
   if (!code || !returnedState || !savedState ||
       returnedState !== savedState) {
