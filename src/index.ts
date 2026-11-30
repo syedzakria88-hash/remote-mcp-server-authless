@@ -156,17 +156,28 @@ async function handleDarazCallback(
     if (!apiResponse.ok || !tokenData.access_token) {
       const details = getDarazErrorDetails(result);
 
+      const diagnosticBody = responseText.slice(0, 1200);
+      const responseHeaders = {
+        server: apiResponse.headers.get("server") ?? "",
+        cfRay: apiResponse.headers.get("cf-ray") ?? "",
+        contentType: apiResponse.headers.get("content-type") ?? ""
+      };
+
       console.error("Daraz token exchange failed", {
         httpStatus: apiResponse.status,
+        responseHeaders,
+        responseBody: diagnosticBody,
         ...details
       });
 
       return new Response(
-        "Daraz token exchange failed.\n\n" +
+        "Daraz token exchange failed.\\n\\n" +
         "HTTP status: " + apiResponse.status +
-        "\nDaraz error details:\n" +
+        "\\nDaraz error details:\\n" +
         JSON.stringify(details, null, 2) +
-        "\n\nPlease share this error message without any authorization code or secret.",
+        "\\nResponse diagnostics:\\n" +
+        JSON.stringify({ responseHeaders, responseBody: diagnosticBody }, null, 2) +
+        "\\n\\nPlease share this error message without any authorization code or secret.",
         { status: 502 }
       );
     }
@@ -234,7 +245,6 @@ function createServer() {
         force_auth: "true",
         redirect_uri: CALLBACK_URL,
         client_id: bindings.DARAZ_APP_KEY.trim(),
-        country: "cb",
         state
       }).toString();
 
