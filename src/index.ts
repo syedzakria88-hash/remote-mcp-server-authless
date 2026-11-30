@@ -64,7 +64,7 @@ async function handleDarazCallback(request: Request): Promise<Response> {
   const params: Record<string, string> = {
     app_key: bindings.DARAZ_APP_KEY,
     code,
-    sign_method: "sha256",
+    sign_method: "hmac",
     timestamp: Date.now().toString()
   };
 
