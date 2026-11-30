@@ -45,6 +45,41 @@ async function signRequest(
     .toUpperCase();
 }
 
+function getDarazErrorDetails(
+  result: Record<string, any>
+): Record<string, string> {
+  const data =
+    result.data && typeof result.data === "object"
+      ? result.data
+      : {};
+
+  const details: Record<string, string> = {};
+
+  const fields = [
+    "code",
+    "type",
+    "message",
+    "msg",
+    "request_id",
+    "requestId",
+    "detail",
+    "error"
+  ];
+
+  for (const field of fields) {
+    const value = result[field] ?? data[field];
+
+    if (
+      typeof value === "string" ||
+      typeof value === "number"
+    ) {
+      details[field] = String(value).slice(0, 500);
+    }
+  }
+
+  return details;
+}
+
 async function handleDarazCallback(
   request: Request
 ): Promise<Response> {
@@ -53,7 +88,6 @@ async function handleDarazCallback(
   const code = url.searchParams.get("code");
   const returnedState = url.searchParams.get("state");
 
-  // Each authorization attempt has its own KV key.
   const stateKey = returnedState
     ? `daraz_oauth_state:${returnedState}`
     : null;
@@ -74,7 +108,6 @@ async function handleDarazCallback(
     );
   }
 
-  // Delete the exact state key that was validated.
   if (stateKey) {
     await bindings.DARAZ_TOKENS.delete(stateKey);
   }
@@ -105,8 +138,15 @@ async function handleDarazCallback(
   try {
     const apiResponse = await fetch(apiUrl.toString());
 
-    const result =
-      await apiResponse.json() as Record<string, any>;
+    const responseText = await apiResponse.text();
+
+    let result: Record<string, any>;
+
+    try {
+      result = JSON.parse(responseText);
+    } catch {
+      result = {};
+    }
 
     const tokenData =
       result.data && typeof result.data === "object"
@@ -114,8 +154,19 @@ async function handleDarazCallback(
         : result;
 
     if (!apiResponse.ok || !tokenData.access_token) {
+      const details = getDarazErrorDetails(result);
+
+      console.error("Daraz token exchange failed", {
+        httpStatus: apiResponse.status,
+        ...details
+      });
+
       return new Response(
-        "Daraz token exchange failed. Please check your Daraz app configuration and try again.",
+        "Daraz token exchange failed.\n\n" +
+        "HTTP status: " + apiResponse.status +
+        "\nDaraz error details:\n" +
+        JSON.stringify(details, null, 2) +
+        "\n\nPlease share this error message without any authorization code or secret.",
         { status: 502 }
       );
     }
@@ -130,9 +181,14 @@ async function handleDarazCallback(
       { status: 200 }
     );
 
-  } catch {
+  } catch (error) {
+    console.error(
+      "Daraz token exchange network error:",
+      error instanceof Error ? error.message : "Unknown error"
+    );
+
     return new Response(
-      "Could not contact Daraz. Please try authorization again.",
+      "Could not contact Daraz token service. Please check Workers Logs.",
       { status: 502 }
     );
   }
@@ -163,7 +219,6 @@ function createServer() {
 
       const state = crypto.randomUUID();
 
-      // Save each state under its own unique key.
       await bindings.DARAZ_TOKENS.put(
         `daraz_oauth_state:${state}`,
         state,
