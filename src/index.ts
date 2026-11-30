@@ -233,7 +233,8 @@ function createServer() {
         response_type: "code",
         force_auth: "true",
         redirect_uri: CALLBACK_URL,
-        client_id: bindings.DARAZ_APP_KEY,
+        client_id: bindings.DARAZ_APP_KEY.trim(),
+        country: "cb",
         state
       }).toString();
 
