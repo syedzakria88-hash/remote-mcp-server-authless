@@ -171,13 +171,13 @@ async function handleDarazCallback(
       });
 
       return new Response(
-        "Daraz token exchange failed.\\n\\n" +
+        "Daraz token exchange failed.\n\n" +
         "HTTP status: " + apiResponse.status +
-        "\\nDaraz error details:\\n" +
+        "\nDaraz error details:\n" +
         JSON.stringify(details, null, 2) +
-        "\\nResponse diagnostics:\\n" +
+        "\nResponse diagnostics:\n" +
         JSON.stringify({ responseHeaders, responseBody: diagnosticBody }, null, 2) +
-        "\\n\\nPlease share this error message without any authorization code or secret.",
+        "\n\nPlease share this error message without any authorization code or secret.",
         { status: 502 }
       );
     }
@@ -245,6 +245,7 @@ function createServer() {
         force_auth: "true",
         redirect_uri: CALLBACK_URL,
         client_id: bindings.DARAZ_APP_KEY.trim(),
+        country: "cb",
         state
       }).toString();
 
