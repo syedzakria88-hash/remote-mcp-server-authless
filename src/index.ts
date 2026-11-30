@@ -115,8 +115,8 @@ async function handleDarazCallback(
   const path = "/auth/token/create";
 
   const params: Record<string, string> = {
-    app_key: bindings.DARAZ_APP_KEY,
-    code,
+    app_key: bindings.DARAZ_APP_KEY.trim(),
+    code: code.trim(),
     sign_method: "hmac",
     timestamp: Date.now().toString()
   };
@@ -124,7 +124,7 @@ async function handleDarazCallback(
   params.sign = await signRequest(
     path,
     params,
-    bindings.DARAZ_APP_SECRET
+    bindings.DARAZ_APP_SECRET.trim()
   );
 
   const apiUrl = new URL(
