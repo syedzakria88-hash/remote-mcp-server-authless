@@ -128,7 +128,7 @@ async function handleDarazCallback(
   );
 
   const apiUrl = new URL(
-    "https://api.daraz.pk/rest" + path
+    "https://api.daraz.com/rest" + path
   );
 
   for (const [key, value] of Object.entries(params)) {
