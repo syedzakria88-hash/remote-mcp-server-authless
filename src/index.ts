@@ -21,6 +21,7 @@ async function signRequest(
   secret: string
 ): Promise<string> {
   const sorted = Object.keys(params).sort();
+
   const message =
     path + sorted.map((key) => key + params[key]).join("");
 
@@ -44,29 +45,42 @@ async function signRequest(
     .toUpperCase();
 }
 
-async function handleDarazCallback(request: Request): Promise<Response> {
+async function handleDarazCallback(
+  request: Request
+): Promise<Response> {
   const url = new URL(request.url);
+
   const code = url.searchParams.get("code");
   const returnedState = url.searchParams.get("state");
+
+  // Each authorization attempt has its own KV key.
   const stateKey = returnedState
-  ? `daraz_oauth_state:${returnedState}`
-  : null;
+    ? `daraz_oauth_state:${returnedState}`
+    : null;
 
-const savedState = stateKey
-  ? await bindings.DARAZ_TOKENS.get(stateKey)
-  : null;
+  const savedState = stateKey
+    ? await bindings.DARAZ_TOKENS.get(stateKey)
+    : null;
 
-  if (!code || !returnedState || !savedState ||
-      returnedState !== savedState) {
+  if (
+    !code ||
+    !returnedState ||
+    !savedState ||
+    returnedState !== savedState
+  ) {
     return new Response(
-      "Authorization failed. Missing or invalid authorization state. Please try again.",
+      "Authorization failed. Missing or invalid authorization state. Please generate a new authorization link.",
       { status: 400 }
     );
   }
 
-  await bindings.DARAZ_TOKENS.delete("daraz_oauth_state");
+  // Delete the exact state key that was validated.
+  if (stateKey) {
+    await bindings.DARAZ_TOKENS.delete(stateKey);
+  }
 
   const path = "/auth/token/create";
+
   const params: Record<string, string> = {
     app_key: bindings.DARAZ_APP_KEY,
     code,
@@ -90,7 +104,9 @@ const savedState = stateKey
 
   try {
     const apiResponse = await fetch(apiUrl.toString());
-    const result = await apiResponse.json() as Record<string, any>;
+
+    const result =
+      await apiResponse.json() as Record<string, any>;
 
     const tokenData =
       result.data && typeof result.data === "object"
@@ -113,6 +129,7 @@ const savedState = stateKey
       "Daraz seller authorization successful! Your access token has been stored securely. You can close this page.",
       { status: 200 }
     );
+
   } catch {
     return new Response(
       "Could not contact Daraz. Please try authorization again.",
@@ -137,14 +154,18 @@ function createServer() {
     async () => {
       if (!bindings.DARAZ_APP_KEY) {
         return {
-          content: [{ type: "text", text: "Daraz App Key is missing." }]
+          content: [{
+            type: "text",
+            text: "Daraz App Key is missing."
+          }]
         };
       }
 
       const state = crypto.randomUUID();
 
+      // Save each state under its own unique key.
       await bindings.DARAZ_TOKENS.put(
-        "daraz_oauth_state",
+        `daraz_oauth_state:${state}`,
         state,
         { expirationTtl: 600 }
       );
@@ -164,7 +185,8 @@ function createServer() {
       return {
         content: [{
           type: "text",
-          text: "Open this link and authorize your Daraz Pakistan seller account:\n" +
+          text:
+            "Open this link and authorize your Daraz Pakistan seller account:\n" +
             authUrl.toString()
         }]
       };
@@ -179,13 +201,15 @@ function createServer() {
       inputSchema: z.object({})
     },
     async () => {
-      const saved = await bindings.DARAZ_TOKENS.get("daraz_token");
+      const saved =
+        await bindings.DARAZ_TOKENS.get("daraz_token");
 
       if (!saved) {
         return {
           content: [{
             type: "text",
-            text: "Daraz seller account is not authorized yet. First use get_daraz_authorization_link."
+            text:
+              "Daraz seller account is not authorized yet. First use get_daraz_authorization_link."
           }]
         };
       }
@@ -217,8 +241,12 @@ export default {
 
     if (url.pathname === "/daraz/callback") {
       if (request.method !== "GET") {
-        return new Response("Method not allowed", { status: 405 });
+        return new Response(
+          "Method not allowed",
+          { status: 405 }
+        );
       }
+
       return handleDarazCallback(request);
     }
 
