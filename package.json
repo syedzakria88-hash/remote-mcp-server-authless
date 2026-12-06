@@ -6,8 +6,9 @@
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev",
 		"format": "oxfmt --write .",
-		"lint:fix": "oxlint --fix",
+		"lint:fix": "oxlint --fix .",
 		"start": "wrangler dev",
+		"test": "vitest run",
 		"cf-typegen": "wrangler types",
 		"type-check": "tsc --noEmit"
 	},
@@ -20,6 +21,7 @@
 		"oxfmt": "^0.56.0",
 		"oxlint": "^1.71.0",
 		"typescript": "6.0.3",
+		"vitest": "^5.1.2",
 		"wrangler": "^4.105.0"
 	}
 }

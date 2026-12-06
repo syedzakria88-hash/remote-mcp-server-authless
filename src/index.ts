@@ -1,301 +1,168 @@
-
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
+import {
+  DarazClient,
+  DarazBindings,
+  safeError,
+  signDarazRequest,
+  withTokenExpiryMetadata
+} from "./daraz";
+import { makePreview, phase2Tools } from "./phase2";
+import { bearerTokenFromRequest, constantTimeEqual } from "./security";
 
-interface DarazEnv {
-  DARAZ_APP_KEY: string;
-  DARAZ_APP_SECRET: string;
-  DARAZ_TOKENS: KVNamespace;
+interface WorkerBindings extends DarazBindings {
+  MCP_AUTH_TOKEN?: string;
 }
 
 const CALLBACK_URL =
   "https://remote-mcp-server-authless.syed-zakria88.workers.dev/daraz/callback";
+const bindings = env as unknown as WorkerBindings;
 
-const bindings = env as unknown as DarazEnv;
-
-async function signRequest(
-  path: string,
-  params: Record<string, string>,
-  secret: string
-): Promise<string> {
-  const sorted = Object.keys(params).sort();
-
-  const message =
-    path + sorted.map((key) => key + params[key]).join("");
-
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    cryptoKey,
-    new TextEncoder().encode(message)
-  );
-
-  return Array.from(new Uint8Array(signature))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")
-    .toUpperCase();
+function textResult(value: unknown) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
 }
 
-function getDarazErrorDetails(
-  result: Record<string, any>
-): Record<string, string> {
-  const data =
-    result.data && typeof result.data === "object"
-      ? result.data
-      : {};
-
-  const details: Record<string, string> = {};
-
-  const fields = [
-    "code",
-    "type",
-    "message",
-    "msg",
-    "request_id",
-    "requestId",
-    "detail",
-    "error"
-  ];
-
-  for (const field of fields) {
-    const value = result[field] ?? data[field];
-
-    if (
-      typeof value === "string" ||
-      typeof value === "number"
-    ) {
-      details[field] = String(value).slice(0, 500);
-    }
-  }
-
-  return details;
+function errorResult(error: unknown) {
+  const safe = safeError(error);
+  return {
+    isError: true,
+    content: [{ type: "text" as const, text: JSON.stringify({ error: safe }, null, 2) }]
+  };
 }
 
-async function handleDarazCallback(
-  request: Request
-): Promise<Response> {
+function idSchema(name: string) {
+  return z.object({ [name]: z.string().trim().min(1).max(128) });
+}
+
+async function isAuthorized(request: Request): Promise<boolean> {
+  const configured = bindings.MCP_AUTH_TOKEN?.trim();
+  if (!configured) return false;
+  const presented = bearerTokenFromRequest(request);
+  return presented ? constantTimeEqual(presented, configured) : false;
+}
+
+async function handleDarazCallback(request: Request): Promise<Response> {
   const url = new URL(request.url);
-
   const code = url.searchParams.get("code");
   const returnedState = url.searchParams.get("state");
+  const stateKey = returnedState ? `daraz_oauth_state:${returnedState}` : null;
+  const savedState = stateKey ? await bindings.DARAZ_TOKENS.get(stateKey) : null;
 
-  const stateKey = returnedState
-    ? `daraz_oauth_state:${returnedState}`
-    : null;
-
-  const savedState = stateKey
-    ? await bindings.DARAZ_TOKENS.get(stateKey)
-    : null;
-
-  if (
-    !code ||
-    !returnedState ||
-    !savedState ||
-    returnedState !== savedState
-  ) {
-    return new Response(
-      "Authorization failed. Missing or invalid authorization state. Please generate a new authorization link.",
-      { status: 400 }
-    );
+  if (!code || !returnedState || !savedState || returnedState !== savedState) {
+    return new Response("Authorization failed. Please generate a new authorization link.", { status: 400 });
   }
-
-  if (stateKey) {
-    await bindings.DARAZ_TOKENS.delete(stateKey);
-  }
+  await bindings.DARAZ_TOKENS.delete(stateKey as string);
 
   const path = "/auth/token/create";
-
   const params: Record<string, string> = {
     app_key: bindings.DARAZ_APP_KEY.trim(),
     code: code.trim(),
     sign_method: "hmac",
     timestamp: Date.now().toString()
   };
-
-  params.sign = await signRequest(
-    path,
-    params,
-    bindings.DARAZ_APP_SECRET.trim()
-  );
-
-  const apiUrl = new URL(
-    "https://api.daraz.com/rest" + path
-  );
-
-  for (const [key, value] of Object.entries(params)) {
-    apiUrl.searchParams.set(key, value);
-  }
+  params.sign = await signDarazRequest(path, params, bindings.DARAZ_APP_SECRET.trim());
+  const apiUrl = new URL(`https://api.daraz.pk/rest${path}`);
+  for (const [key, value] of Object.entries(params)) apiUrl.searchParams.set(key, value);
 
   try {
-    const apiResponse = await fetch(apiUrl.toString());
-
-    const responseText = await apiResponse.text();
-
-    let result: Record<string, any>;
-
-    try {
-      result = JSON.parse(responseText);
-    } catch {
-      result = {};
+    const response = await fetch(apiUrl.toString());
+    const raw = await response.text();
+    let result: Record<string, unknown> = {};
+    try { result = JSON.parse(raw) as Record<string, unknown>; } catch { /* sanitized below */ }
+    const tokenData = result.data && typeof result.data === "object" ? result.data as Record<string, unknown> : result;
+    if (!response.ok || typeof tokenData.access_token !== "string") {
+      console.error("Daraz token exchange failed", { status: response.status, code: result.code, request_id: result.request_id });
+      return new Response("Daraz authorization failed. No token data was stored.", { status: 502 });
     }
-
-    const tokenData =
-      result.data && typeof result.data === "object"
-        ? result.data
-        : result;
-
-    if (!apiResponse.ok || !tokenData.access_token) {
-      const details = getDarazErrorDetails(result);
-
-      const diagnosticBody = responseText.slice(0, 1200);
-      const responseHeaders = {
-        server: apiResponse.headers.get("server") ?? "",
-        cfRay: apiResponse.headers.get("cf-ray") ?? "",
-        contentType: apiResponse.headers.get("content-type") ?? ""
-      };
-
-      console.error("Daraz token exchange failed", {
-        httpStatus: apiResponse.status,
-        responseHeaders,
-        responseBody: diagnosticBody,
-        ...details
-      });
-
-      return new Response(
-        "Daraz token exchange failed.\n\n" +
-        "HTTP status: " + apiResponse.status +
-        "\nDaraz error details:\n" +
-        JSON.stringify(details, null, 2) +
-        "\nResponse diagnostics:\n" +
-        JSON.stringify({ responseHeaders, responseBody: diagnosticBody }, null, 2) +
-        "\n\nPlease share this error message without any authorization code or secret.",
-        { status: 502 }
-      );
-    }
-
-    await bindings.DARAZ_TOKENS.put(
-      "daraz_token",
-      JSON.stringify(tokenData)
-    );
-
-    return new Response(
-      "Daraz seller authorization successful! Your access token has been stored securely. You can close this page.",
-      { status: 200 }
-    );
-
-  } catch (error) {
-    console.error(
-      "Daraz token exchange network error:",
-      error instanceof Error ? error.message : "Unknown error"
-    );
-
-    return new Response(
-      "Could not contact Daraz token service. Please check Workers Logs.",
-      { status: 502 }
-    );
+    await bindings.DARAZ_TOKENS.put("daraz_token", JSON.stringify(withTokenExpiryMetadata(tokenData)));
+    return new Response("Daraz seller authorization successful. You can close this page.", { status: 200 });
+  } catch {
+    console.error("Daraz token exchange network error");
+    return new Response("Could not contact Daraz token service.", { status: 502 });
   }
 }
 
 function createServer() {
-  const server = new McpServer({
-    name: "Daraz Seller Assistant",
-    version: "1.0.0"
+  const server = new McpServer({ name: "Daraz Seller Assistant", version: "2.0.0" });
+  const client = new DarazClient(bindings);
+
+  server.registerTool("get_daraz_authorization_link", {
+    description: "Generate a secure link to authorize the existing Daraz Pakistan seller account.",
+    inputSchema: z.object({})
+  }, async () => {
+    if (!bindings.DARAZ_APP_KEY) return textResult({ error: "Daraz application is not configured" });
+    const state = crypto.randomUUID();
+    await bindings.DARAZ_TOKENS.put(`daraz_oauth_state:${state}`, state, { expirationTtl: 600 });
+    const authUrl = new URL("https://api.daraz.pk/oauth/authorize");
+    authUrl.search = new URLSearchParams({ response_type: "code", force_auth: "true", redirect_uri: CALLBACK_URL, client_id: bindings.DARAZ_APP_KEY.trim(), country: "pk", state }).toString();
+    return textResult({ authorization_url: authUrl.toString() });
   });
 
-  server.registerTool(
-    "get_daraz_authorization_link",
-    {
-      description:
-        "Generate a secure link to authorize your own Daraz Pakistan seller account.",
-      inputSchema: z.object({})
-    },
-    async () => {
-      if (!bindings.DARAZ_APP_KEY) {
-        return {
-          content: [{
-            type: "text",
-            text: "Daraz App Key is missing."
-          }]
-        };
-      }
-
-      const state = crypto.randomUUID();
-
-      await bindings.DARAZ_TOKENS.put(
-        `daraz_oauth_state:${state}`,
-        state,
-        { expirationTtl: 600 }
-      );
-
-      const authUrl = new URL(
-        "https://api.daraz.pk/oauth/authorize"
-      );
-
-      authUrl.search = new URLSearchParams({
-        response_type: "code",
-        force_auth: "true",
-        redirect_uri: CALLBACK_URL,
-        client_id: bindings.DARAZ_APP_KEY.trim(),
-        country: "cb",
-        state
-      }).toString();
-
-      return {
-        content: [{
-          type: "text",
-          text:
-            "Open this link and authorize your Daraz Pakistan seller account:\n" +
-            authUrl.toString()
-        }]
-      };
+  server.registerTool("daraz_connection_status", {
+    description: "Check whether the existing Daraz seller authorization is present without returning credentials.",
+    inputSchema: z.object({})
+  }, async () => {
+    try {
+      const token = await client.getToken();
+      return textResult({ connected: true, account: token.account ?? "Authorized seller", country: token.country ?? "PK", token_saved: true });
+    } catch {
+      return textResult({ connected: false, token_saved: false });
     }
-  );
+  });
 
-  server.registerTool(
-    "daraz_connection_status",
-    {
-      description:
-        "Check whether the Daraz seller account has been authorized.",
-      inputSchema: z.object({})
-    },
-    async () => {
-      const saved =
-        await bindings.DARAZ_TOKENS.get("daraz_token");
+  const productList = z.object({
+    filter: z.enum(["all", "live", "inactive", "deleted", "image-missing", "pending", "rejected", "sold-out"]),
+    update_before: z.string().optional(), create_before: z.string().optional(), create_after: z.string().optional(), update_after: z.string().optional(),
+    limit: z.number().int().min(1).max(50).optional(), options: z.string().optional(), sku_seller_list: z.string().optional(), offset: z.number().int().min(0).max(10000).optional()
+  });
+  const orderList = z.object({
+    update_before: z.string().optional(), update_after: z.string().optional(), created_before: z.string().optional(), created_after: z.string().optional(),
+    sort_direction: z.enum(["ASC", "DESC"]).optional(), sort_by: z.enum(["created_at", "updated_at"]).optional(), offset: z.number().int().min(0).optional(), limt: z.number().int().min(1).max(100).optional(),
+    status: z.enum(["unpaid", "pending", "canceled", "ready_to_ship", "delivered", "returned", "shipped", "failed", "topack", "toship"]).optional(), mp3_Order: z.number().int().optional()
+  });
+  const register = (name: string, description: string, inputSchema: z.ZodTypeAny, action: (input: any) => Promise<unknown>) => {
+    server.registerTool(name, { description, inputSchema }, async (input) => {
+      try { return textResult(await action(input)); } catch (error) { return errorResult(error); }
+    });
+  };
+  const unavailable = (name: string, description: string) => register(name, description, z.object({}), async () => ({ available: false, reason: "Official endpoint and application permission are not yet verified; no Daraz request was sent." }));
 
-      if (!saved) {
-        return {
-          content: [{
-            type: "text",
-            text:
-              "Daraz seller account is not authorized yet. First use get_daraz_authorization_link."
-          }]
-        };
-      }
+  const productDetails = z.object({ item_id: z.string().trim().min(1).max(128), seller_sku: z.string().trim().min(1).max(255).optional() });
+  register("daraz_list_products", "Read-only list of products. The documented filter is required; limit is capped at 50.", productList, (input) => client.listProducts(input));
+  register("daraz_get_products", "Read-only list of products. The documented filter is required; limit is capped at 50.", productList, (input) => client.listProducts(input));
+  register("daraz_get_product", "Read-only product details by item ID.", productDetails, (input) => client.getProduct(input.item_id, input.seller_sku));
+  register("daraz_get_product_details", "Read-only product details by item ID.", productDetails, (input) => client.getProduct(input.item_id, input.seller_sku));
+  unavailable("daraz_create_product", "Product creation is disabled until this Daraz app's create permission is verified; no Daraz request is sent.");
+  unavailable("daraz_update_product", "Product updates are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");
+  unavailable("daraz_update_product_price", "Price updates are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");
+  unavailable("daraz_update_product_stock", "Stock updates are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");
+  unavailable("daraz_update_product_status", "Product status changes are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");
+  register("daraz_get_product_categories", "Read-only Daraz product category tree; exact parameter contract remains application-specific.", z.object({}), () => client.getCategories());
+  register("daraz_get_product_attributes", "Read-only attributes for a primary category.", idSchema("primary_category_id"), (input) => client.getAttributes(input.primary_category_id));
+  register("daraz_list_orders", "Read-only list of seller orders using the documented date/sort/status fields.", orderList, (input) => client.listOrders(input));
+  register("daraz_get_orders", "Read-only list of seller orders using the documented date/sort/status fields.", orderList, (input) => client.listOrders(input));
+  register("daraz_get_order", "Read-only order details by order ID.", idSchema("order_id"), (input) => client.getOrder(input.order_id));
+  register("daraz_get_order_details", "Read-only order details by order ID.", idSchema("order_id"), (input) => client.getOrder(input.order_id));
+  unavailable("daraz_get_order_items", "Order-item retrieval is unavailable until the official endpoint is verified.");
+  unavailable("daraz_get_order_documents", "Order-document retrieval is unavailable until the official endpoint is verified.");
+  unavailable("daraz_list_inventory", "Inventory read is unavailable until the official read endpoint is verified.");
+  unavailable("daraz_get_price_quantity", "Price/quantity read is unavailable until the official read endpoint is verified.");
+  unavailable("daraz_list_shipments", "Shipment listing is unavailable until the official Logistics endpoint is verified.");
+  unavailable("daraz_get_shipment_status", "Shipment status is unavailable until the official Logistics endpoint is verified.");
+  unavailable("daraz_list_shipment_providers", "Shipment providers are unavailable until the official Logistics endpoint is verified.");
+  unavailable("daraz_list_returns", "Returns are unavailable until the official Return and Refund endpoint is verified.");
+  unavailable("daraz_get_return", "Return details are unavailable until the official Return and Refund endpoint is verified.");
+  unavailable("daraz_get_refund_status", "Refund status is unavailable until the official Return and Refund endpoint is verified.");
+  unavailable("daraz_list_vouchers", "Seller vouchers are unavailable until the official Seller Voucher endpoint is verified.");
+  unavailable("daraz_get_voucher", "Voucher details are unavailable until the official Seller Voucher endpoint is verified.");
+  unavailable("daraz_list_campaigns", "Campaigns are unavailable until the official campaign endpoint is verified.");
+  unavailable("daraz_get_campaign", "Campaign details are unavailable until the official campaign endpoint is verified.");
 
-      const token = JSON.parse(saved);
-
-      return {
-        content: [{
-          type: "text",
-          text: JSON.stringify({
-            connected: true,
-            account: token.account ?? "Authorized seller",
-            country: token.country ?? "PK",
-            token_saved: true
-          }, null, 2)
-        }]
-      };
-    }
-  );
+  for (const tool of phase2Tools) {
+    register(tool.name, tool.description, tool.schema, async (input) => makePreview(tool.name, tool.endpoint, input));
+  }
 
   return server;
 }
@@ -303,20 +170,17 @@ function createServer() {
 const handler = createMcpHandler(createServer);
 
 export default {
-  async fetch(request, workerEnv, ctx) {
+  async fetch(request: Request, workerEnv: unknown, ctx: ExecutionContext) {
     const url = new URL(request.url);
-
     if (url.pathname === "/daraz/callback") {
-      if (request.method !== "GET") {
-        return new Response(
-          "Method not allowed",
-          { status: 405 }
-        );
-      }
-
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
       return handleDarazCallback(request);
     }
-
-    return handler(request, workerEnv, ctx);
+    if (!(await isAuthorized(request))) return new Response("Unauthorized", { status: 401 });
+    try {
+      return await handler(request, workerEnv, ctx);
+    } catch {
+      return new Response("MCP request failed", { status: 500 });
+    }
   }
 } satisfies ExportedHandler;

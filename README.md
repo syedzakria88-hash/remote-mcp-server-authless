@@ -1,51 +1,43 @@
-# Building a Remote MCP Server on Cloudflare (Without Auth)
+# Daraz Pakistan Seller MCP
 
-This example allows you to deploy a stateless remote MCP server that doesn't require authentication on Cloudflare Workers. It implements the MCP 2026-07-28 specification while remaining compatible with legacy clients for ordinary tool calls.
+This repository contains a Cloudflare Worker MCP server for a Daraz Pakistan seller account.
 
-## Get started:
+## Security
 
-[![Deploy to Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/cloudflare/ai/tree/main/demos/remote-mcp-authless)
+The MCP endpoint requires a bearer token configured as the encrypted Cloudflare Worker secret `MCP_AUTH_TOKEN`:
 
-This will deploy your MCP server to a URL like: `remote-mcp-server-authless.<your-account>.workers.dev/mcp`
+```http
+Authorization: Bearer <MCP_AUTH_TOKEN>
+```
 
-Alternatively, you can use the command line below to get the remote MCP Server created on your local machine:
+Do not commit this value or place it in `wrangler.jsonc`. The Daraz OAuth callback at `/daraz/callback` remains reachable for Daraz redirects. Existing `DARAZ_TOKENS`, `DARAZ_APP_KEY`, and `DARAZ_APP_SECRET` are preserved.
+
+## Confirmed local scope
+
+The implementation exposes validated read-only tools for the documented Pakistan product and order paths. Canonical names are `daraz_get_products`, `daraz_get_product_details`, `daraz_get_orders`, and `daraz_get_order_details`; the earlier `daraz_list_products`, `daraz_get_product`, `daraz_list_orders`, and `daraz_get_order` names remain as compatible aliases.
+
+- `/products/get` for product lists. The documented `filter` is required; `limit` is capped at 50 and `offset` at 10,000.
+- `/product/item/get` for item ID or seller SKU lookup.
+- `/category/tree/get` and `/category/attributes/get`, with application-specific parameter support still subject to API Explorer verification.
+- `/orders/get` with documented date, status, sorting, offset, and `limt` parameters.
+- `/order/get` with required order ID.
+- `/product/create` is documented by Daraz, but the MCP write tool is disabled until the existing application's permission is verified. Product updates, price/quantity changes, and status changes are also disabled pending verification of their full request contracts and application permissions.
+
+Product updates, image upload/assignment, price and quantity updates, inventory reads, order items/documents and any separate order-status operation, shipments, returns/refunds, seller information, finance, account performance, seller vouchers, and campaigns remain unavailable until their exact official endpoint contracts and this application's permissions are verified. The implementation does not call guessed endpoints such as the previous shipment-provider mapping.
+
+All Daraz errors and returned data are redacted for token-like fields, signed URLs, bearer values, nested JSON strings, and sensitive query parameters. New OAuth token exchanges record absolute access- and refresh-token expiry timestamps. If a stored access token is expired and a refresh token remains usable, the client calls the documented `/auth/token/refresh` endpoint and writes the rotated token to the existing `DARAZ_TOKENS` key only after a successful response. Expired tokens without a refresh token fail closed. Older records with no absolute expiry timestamp cannot be safely aged from `expires_in` alone and are not proactively refreshed; the next successful OAuth exchange records the required metadata.
+
+## Phase 2 previews
+
+Preview-only preparation tools remain available for product editing, image changes, price, stock, voucher, campaign, and order actions. They return an approval-required preview and never send a Daraz write request. The official API reference names additional product endpoints, but their exact contracts and application permissions still require API Explorer evidence before execution is enabled.
+
+## Development
 
 ```bash
-npm create cloudflare@latest -- my-mcp-server --template=cloudflare/ai/demos/remote-mcp-authless
+npm install
+npm run type-check
+npm test
+npx oxlint src package.json
 ```
 
-## Customizing your MCP Server
-
-To add your own [tools](https://developers.cloudflare.com/agents/model-context-protocol/protocol/tools/) to the MCP server, register each tool on the `McpServer` created in the `createServer()` function in `src/index.ts` using `server.registerTool(...)`.
-
-## Connect to Cloudflare AI Playground
-
-You can connect to your MCP server from the Cloudflare AI Playground, which is a remote MCP client:
-
-1. Go to https://playground.ai.cloudflare.com/
-2. Enter your deployed MCP server URL (`remote-mcp-server-authless.<your-account>.workers.dev/mcp`)
-3. You can now use your MCP tools directly from the playground!
-
-## Connect Claude Desktop to your MCP server
-
-You can also connect to your remote MCP server from local MCP clients, by using the [mcp-remote proxy](https://www.npmjs.com/package/mcp-remote).
-
-To connect to your MCP server from Claude Desktop, follow [Anthropic's Quickstart](https://modelcontextprotocol.io/quickstart/user) and within Claude Desktop go to Settings > Developer > Edit Config.
-
-Update with this configuration:
-
-```json
-{
-	"mcpServers": {
-		"calculator": {
-			"command": "npx",
-			"args": [
-				"mcp-remote",
-				"http://localhost:8787/mcp" // or remote-mcp-server-authless.your-account.workers.dev/mcp
-			]
-		}
-	}
-}
-```
-
-Restart Claude and you should see the tools become available.
+`npm run deploy` is not part of this local correction. No production deployment or GitHub push is included.
