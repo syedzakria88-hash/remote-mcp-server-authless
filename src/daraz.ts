@@ -16,6 +16,29 @@ export interface DarazRequestOptions { path: string; params?: Record<string, str
 export interface SafeDarazError { name: "DarazApiError" | "DarazConnectionError" | "DarazAuthError"; message: string; status?: number; code?: string; requestId?: string; }
 const MAX_ERROR_TEXT = 240;
 
+function fetchDiagnostic(error: unknown, sensitiveValues: string[]): string {
+  const details: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 2 && current !== undefined; depth += 1) {
+    const errorValue = current instanceof Error ? current : null;
+    const rawType = errorValue ? errorValue.name : typeof current === "string" ? "StringRejection" : "NonErrorRejection";
+    const type = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(rawType) ? rawType : "Error";
+    let message = errorValue ? errorValue.message : typeof current === "string" ? current : "Fetch rejected with a non-Error value";
+    for (const value of sensitiveValues) if (value.length >= 8) message = message.split(value).join("[REDACTED]");
+    message = redactSensitiveText(message)
+      .replace(/\b(app_key)\s*[:=]\s*["']?[^&\s,"'}]+/gi, "$1=[REDACTED]")
+      .replace(/\b(authorization|proxy-authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1=[REDACTED]")
+      .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, "[URL REDACTED]")
+      .replace(/\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b/gi, "[PERSONAL DATA REDACTED]")
+      .replace(/(?:\+?\d[\d().\s-]{5,}\d)/g, "[PERSONAL DATA REDACTED]")
+      .replace(/\s+/g, " ")
+      .trim();
+    details.push(`${type}: ${(message || "no message").slice(0, depth === 0 ? 140 : 60)}`);
+    current = errorValue ? (errorValue as Error & { cause?: unknown }).cause : undefined;
+  }
+  return `Could not contact Daraz API (${details.join(" <- ")})`.slice(0, MAX_ERROR_TEXT);
+}
+
 export function sanitizeValue(value: unknown): unknown {
   const redacted = redactSensitive(value);
   return typeof redacted === "string" && redacted.length > MAX_ERROR_TEXT ? `${redacted.slice(0, MAX_ERROR_TEXT)}…` : redacted;
@@ -169,7 +192,7 @@ export class DarazClient {
     const params: Record<string, string> = { ...(Object.fromEntries(Object.entries(options.params ?? {}).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]))), access_token: token.access_token as string, app_key: appKey, sign_method: "hmac", timestamp: Date.now().toString() };
     params.sign = await signDarazRequest(options.path, params, secret);
     const url = new URL(`${getPakistanBaseUrl()}${options.path}`); for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-    let response: Response; try { response = await this.fetchImpl(url.toString(), { method: options.method ?? "GET", signal: options.signal }); } catch { throw new DarazApiError("Could not contact Daraz API"); }
+    let response: Response; try { response = await this.fetchImpl(url.toString(), { method: options.method ?? "GET", signal: options.signal }); } catch (error) { throw new DarazApiError(fetchDiagnostic(error, Object.values(params))); }
     const result = parseJson(await response.text()); if (!response.ok || (result.code !== undefined && String(result.code) !== "0")) throw apiError(result, response.status);
     return sanitizeValue(responseData(result));
   }

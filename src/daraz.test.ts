@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DarazAuthError, DarazClient, getPakistanBaseUrl, sanitizeValue, signDarazRequest, validateCreateProductPayload, validateOrderListParams, validateProductListParams, withTokenExpiryMetadata } from "./daraz";
+import { DarazApiError, DarazAuthError, DarazClient, getPakistanBaseUrl, safeError, sanitizeValue, signDarazRequest, validateCreateProductPayload, validateOrderListParams, validateProductListParams, withTokenExpiryMetadata } from "./daraz";
 import { bearerTokenFromRequest, constantTimeEqual, isTokenExpired, redactSensitiveText } from "./security";
 import { makePreview } from "./phase2";
 
@@ -27,6 +27,32 @@ describe("Daraz Pakistan client", () => {
   it("redacts secrets in nested objects, JSON strings, URLs, and bearer messages", () => {
     expect(sanitizeValue({ access_token: "secret", nested: { value: "https://x.test/?sign=abc&access_token=def" }, json: '{"refresh_token":"refresh"}' })).toEqual({ access_token: "[REDACTED]", nested: { value: "https://x.test/?sign=[REDACTED]&access_token=[REDACTED]" }, json: { refresh_token: "[REDACTED]" } });
     expect(redactSensitiveText("Bearer abc access_token=def")).toBe("Bearer [REDACTED] access_token=[REDACTED]");
+  });
+  it("reports fetch exception details without exposing credentials or personal data", async () => {
+    const store = kv(JSON.stringify({ access_token: "secret-access-token", account: "seller" }));
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const error = new TypeError(`fetch failed for ${String(input)}; contact alice@example.test +1 555 123 4567`) as TypeError & { cause?: unknown };
+      error.cause = new Error("getaddrinfo EAI_AGAIN api.daraz.pk");
+      throw error;
+    });
+    const bindings = { DARAZ_APP_KEY: "secret-app-key", DARAZ_APP_SECRET: "secret-app", DARAZ_TOKENS: store };
+    const client = new DarazClient(bindings, fetchImpl as typeof fetch);
+    let caught: unknown;
+    try { await client.listProducts({ filter: "live" }); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(DarazApiError);
+    const message = safeError(caught).message;
+    expect(message).toContain("TypeError: fetch failed");
+    expect(message).toContain("Error: getaddrinfo EAI_AGAIN api.daraz.pk");
+    expect(message).toContain("[URL REDACTED]");
+    expect(message).toContain("[PERSONAL DATA REDACTED]");
+    for (const personalData of ["secret-access-token", "alice@example.test", "+1 555 123 4567", "access_token="]) expect(message).not.toContain(personalData);
+
+    const secretFetch = vi.fn(async () => { throw new TypeError("fetch failed; Authorization: Bearer header-secret; app_secret=secret-app; sign=secret-signature; app_key=secret-app-key; SKU: private-sku-9876"); });
+    const secretClient = new DarazClient(bindings, secretFetch as typeof fetch);
+    let secretError: unknown;
+    try { await secretClient.listProducts({ filter: "live", sku_seller_list: "private-sku-9876" }); } catch (error) { secretError = error; }
+    const secretMessage = safeError(secretError).message;
+    for (const secret of ["header-secret", "secret-app", "secret-signature", "secret-app-key", "private-sku-9876"]) expect(secretMessage).not.toContain(secret);
   });
   it("detects expiry without changing the token record", () => {
     expect(isTokenExpired({ access_token: "x", expires_at_ms: Date.now() - 1 })).toBe(true);
