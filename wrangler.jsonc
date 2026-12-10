@@ -1,4 +1,3 @@
-
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "remote-mcp-server-authless",
@@ -13,5 +12,13 @@
       "binding": "DARAZ_TOKENS",
       "id": "8793fa2ae6804010976b880f715aaea3"
     }
-  ]
+  ],
+  "previews": {
+    "kv_namespaces": [
+      {
+        "binding": "DARAZ_TOKENS",
+        "id": "010618b85909450e9b625df155716f68"
+      }
+    ]
+  }
 }
