@@ -17,12 +17,11 @@ import { bearerTokenFromRequest, constantTimeEqual } from "./security";
 interface WorkerBindings extends DarazBindings {
   MCP_AUTH_TOKEN?: string;
   DARAZ_WRITE_MODE?: string;
+  DARAZ_OAUTH_CALLBACK_URL?: string;
 }
 
-const CALLBACK_URL =
-  "https://remote-mcp-server-authless.syed-zakria88.workers.dev/daraz/callback";
 const bindings = env as unknown as WorkerBindings;
-
+const CALLBACK_URL = bindings.DARAZ_OAUTH_CALLBACK_URL?.trim() ?? "";
 function textResult(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
 }
@@ -95,6 +94,9 @@ function createServer() {
     description: "Generate a secure link to authorize the existing Daraz Pakistan seller account.",
     inputSchema: z.object({})
   }, async () => {
+    if (CALLBACK_URL !== "https://daraz-seller-assistant-upgrade-remote-mcp-server-authless.syed-zakria88.workers.dev/daraz/callback") {
+      return textResult({ error: "Preview Daraz OAuth callback URL is missing or incorrect." });
+    }
     if (!bindings.DARAZ_APP_KEY) return textResult({ error: "Daraz application is not configured" });
     const state = crypto.randomUUID();
     await bindings.DARAZ_TOKENS.put(`daraz_oauth_state:${state}`, state, { expirationTtl: 600 });
