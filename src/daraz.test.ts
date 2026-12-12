@@ -92,6 +92,22 @@ describe("Daraz Pakistan client", () => {
     await expect(client.listProducts({ filter: "live", limit: 1 })).resolves.toEqual({ products: [{ item_id: "1" }] });
     expect(store.put).not.toHaveBeenCalled();
   });
+  it("invokes the default fetch implementation with the global receiver", async () => {
+    const store = kv(JSON.stringify({ access_token: "existing", account: "seller" }));
+    const fetchImpl = vi.fn(async function(this: typeof globalThis, input: RequestInfo | URL) {
+      expect(this).toBe(globalThis);
+      expect(String(input)).toContain("https://api.daraz.pk/rest/products/get");
+      return new Response(JSON.stringify({ code: "0", data: { products: [] } }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    try {
+      const client = new DarazClient({ DARAZ_APP_KEY: "app", DARAZ_APP_SECRET: "secret", DARAZ_TOKENS: store });
+      await expect(client.listProducts({ filter: "live", limit: 1 })).resolves.toEqual({ products: [] });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("uses only the documented Pakistan read endpoints for order and product tools", async () => {
     const store = kv(JSON.stringify({ access_token: "test-token", account: "seller" }));
     const paths: string[] = [];

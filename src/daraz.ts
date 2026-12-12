@@ -131,6 +131,8 @@ function timestampMs(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+const defaultFetch: typeof fetch = (...args) => globalThis.fetch(...args);
+
 export function withTokenExpiryMetadata(token: Record<string, unknown>, savedAtMs = Date.now()): Record<string, unknown> {
   const expiresIn = durationSeconds(token.expires_in);
   const refreshExpiresIn = durationSeconds(token.refresh_expires_in);
@@ -143,7 +145,7 @@ export function withTokenExpiryMetadata(token: Record<string, unknown>, savedAtM
 }
 
 export class DarazClient {
-  constructor(private readonly bindings: DarazBindings, private readonly fetchImpl: typeof fetch = fetch) {}
+  constructor(private readonly bindings: DarazBindings, private readonly fetchImpl: typeof fetch = defaultFetch) {}
   async getToken(): Promise<DarazTokenRecord> {
     const saved = await this.bindings.DARAZ_TOKENS.get("daraz_token");
     if (!saved) throw new DarazAuthError("Daraz seller account is not authorized");
