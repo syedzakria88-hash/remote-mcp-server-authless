@@ -7,13 +7,16 @@ import {
   DarazBindings,
   safeError,
   signDarazRequest,
-  withTokenExpiryMetadata
+  withTokenExpiryMetadata,
+  buildCreateProductPayload,
+  CreateProductInput
 } from "./daraz";
 import { makePreview, phase2Tools } from "./phase2";
 import { bearerTokenFromRequest, constantTimeEqual } from "./security";
 
 interface WorkerBindings extends DarazBindings {
   MCP_AUTH_TOKEN?: string;
+  DARAZ_WRITE_MODE?: string;
 }
 
 const CALLBACK_URL =
@@ -117,6 +120,28 @@ function createServer() {
     update_before: z.string().optional(), create_before: z.string().optional(), create_after: z.string().optional(), update_after: z.string().optional(),
     limit: z.number().int().min(1).max(50).optional(), options: z.string().optional(), sku_seller_list: z.string().optional(), offset: z.number().int().min(0).max(10000).optional()
   });
+  const productCreateValue = z.union([z.string().trim().min(1).max(1000), z.number().finite()]);
+  const productCreateSku = z.object({
+    seller_sku: z.string().trim().min(1).max(255),
+    price: z.number().finite().positive(),
+    quantity: z.number().int().min(0),
+    attributes: z.record(z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_]*$/), productCreateValue).optional(),
+    images: z.array(z.string().url()).max(8).optional(),
+    package_length: z.number().finite().positive().optional(),
+    package_height: z.number().finite().positive().optional(),
+    package_weight: z.number().finite().positive().optional(),
+    package_width: z.number().finite().positive().optional(),
+    package_content: z.string().trim().max(1000).optional()
+  });
+  const productCreateSchema = z.object({
+    primary_category: z.string().trim().min(1).max(64),
+    title: z.string().trim().min(1).max(255),
+    description: z.string().trim().min(1).max(10000),
+    attributes: z.record(z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_]*$/), productCreateValue).optional(),
+    images: z.array(z.string().url()).max(8).optional(),
+    skus: z.array(productCreateSku).min(1).max(100),
+    approval: z.literal("APPROVE THIS EXACT DARAZ PRODUCT CREATE").optional()
+  });
   const orderList = z.object({
     update_before: z.string().optional(), update_after: z.string().optional(), created_before: z.string().optional(), created_after: z.string().optional(),
     sort_direction: z.enum(["ASC", "DESC"]).optional(), sort_by: z.enum(["created_at", "updated_at"]).optional(), offset: z.number().int().min(0).optional(), limt: z.number().int().min(1).max(100).optional(),
@@ -134,7 +159,17 @@ function createServer() {
   register("daraz_get_products", "Read-only list of products. The documented filter is required; limit is capped at 50.", productList, (input) => client.listProducts(input));
   register("daraz_get_product", "Read-only product details by item ID.", productDetails, (input) => client.getProduct(input.item_id, input.seller_sku));
   register("daraz_get_product_details", "Read-only product details by item ID.", productDetails, (input) => client.getProduct(input.item_id, input.seller_sku));
-  unavailable("daraz_create_product", "Product creation is disabled until this Daraz app's create permission is verified; no Daraz request is sent.");
+  register("daraz_create_product", "Create one Daraz product listing. Defaults to a complete preview; a real request requires the exact approval phrase and Preview-only write mode.", productCreateSchema, async (input) => {
+    const { approval, ...productInput } = input as z.infer<typeof productCreateSchema>;
+    const payload = buildCreateProductPayload(productInput as CreateProductInput);
+    if (approval !== "APPROVE THIS EXACT DARAZ PRODUCT CREATE") {
+      return { available: true, executable: false, approval_required: true, preview_only: true, payload, impact: "No Daraz request was sent and no seller data was changed.", next_step: "Review the payload, then submit the same fields with approval set to APPROVE THIS EXACT DARAZ PRODUCT CREATE after Preview permissions are verified." };
+    }
+    if (bindings.DARAZ_WRITE_MODE?.trim().toLowerCase() !== "preview") {
+      return { available: false, executable: false, approval_required: true, reason: "Product creation is blocked unless DARAZ_WRITE_MODE=preview is explicitly configured. Production writes are disabled by default and no Daraz request was sent." };
+    }
+    return { available: true, executable: true, preview_only: false, result: await client.createProduct(payload, approval), warning: "A Daraz product-create request was sent to the configured Preview-authorized account." };
+  });
   unavailable("daraz_update_product", "Product updates are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");
   unavailable("daraz_update_product_price", "Price updates are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");
   unavailable("daraz_update_product_stock", "Stock updates are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");

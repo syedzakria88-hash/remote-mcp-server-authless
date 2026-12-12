@@ -110,6 +110,55 @@ export function validateCreateProductPayload(payload: unknown, approval: unknown
   return payload;
 }
 
+export interface CreateProductSkuInput {
+  seller_sku: string;
+  price: number;
+  quantity: number;
+  attributes?: Record<string, string | number>;
+  images?: string[];
+  package_length?: number;
+  package_height?: number;
+  package_weight?: number;
+  package_width?: number;
+  package_content?: string;
+}
+
+export interface CreateProductInput {
+  primary_category: string;
+  title: string;
+  description: string;
+  attributes?: Record<string, string | number>;
+  images?: string[];
+  skus: CreateProductSkuInput[];
+}
+
+function xmlEscape(value: string | number): string {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+
+function xmlElement(name: string, value: string | number): string {
+  return `<${name}>${xmlEscape(value)}</${name}>`;
+}
+
+function xmlRecord(record: Record<string, string | number> | undefined): string {
+  return Object.entries(record ?? {}).map(([name, value]) => xmlElement(name, value)).join("");
+}
+
+function xmlImages(images: string[] | undefined): string {
+  return images?.length ? `<Images>${images.map((image) => xmlElement("Image", image)).join("")}</Images>` : "";
+}
+
+export function buildCreateProductPayload(input: CreateProductInput): string {
+  const products = input.skus.map((sku) => {
+    const packageFields = ["package_length", "package_height", "package_weight", "package_width", "package_content"]
+      .filter((name) => sku[name as keyof CreateProductSkuInput] !== undefined)
+      .map((name) => xmlElement(name, sku[name as keyof CreateProductSkuInput] as string | number))
+      .join("");
+    return `<Sku>${xmlElement("SellerSku", sku.seller_sku)}${xmlRecord(sku.attributes)}${xmlElement("quantity", sku.quantity)}${xmlElement("price", sku.price)}${packageFields}${xmlImages(sku.images)}</Sku>`;
+  }).join("");
+  return `<?xml version="1.0" encoding="UTF-8"?><Request><Product>${xmlElement("PrimaryCategory", input.primary_category)}${xmlImages(input.images)}<Attributes>${xmlElement("name", input.title)}${xmlElement("short_description", input.description)}${xmlRecord(input.attributes)}</Attributes><Skus>${products}</Skus></Product></Request>`;
+}
+
 function parseJson(text: string): Record<string, unknown> { try { const parsed: unknown = JSON.parse(text); return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {}; } catch { return {}; } }
 function responseData(result: Record<string, unknown>): unknown { return result.data ?? result; }
 function apiError(result: Record<string, unknown>, status: number): DarazApiError {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DarazApiError, DarazAuthError, DarazClient, getPakistanBaseUrl, safeError, sanitizeValue, signDarazRequest, validateCreateProductPayload, validateOrderListParams, validateProductListParams, withTokenExpiryMetadata } from "./daraz";
+import { DarazApiError, DarazAuthError, DarazClient, buildCreateProductPayload, getPakistanBaseUrl, safeError, sanitizeValue, signDarazRequest, validateCreateProductPayload, validateOrderListParams, validateProductListParams, withTokenExpiryMetadata } from "./daraz";
 import { bearerTokenFromRequest, constantTimeEqual, isTokenExpired, redactSensitiveText } from "./security";
 import { makePreview } from "./phase2";
 
@@ -23,6 +23,23 @@ describe("Daraz Pakistan client", () => {
   it("requires exact approval for product creation and preserves the payload", () => {
     expect(() => validateCreateProductPayload("<Request/>", "")).toThrow();
     expect(validateCreateProductPayload("<Request/>", "APPROVE THIS EXACT DARAZ PRODUCT CREATE")).toBe("<Request/>");
+  });
+  it("builds an escaped documented product-create XML payload", () => {
+    const payload = buildCreateProductPayload({
+      primary_category: "6614",
+      title: "A&B <demo>",
+      description: "Safe description",
+      attributes: { brand: "Remark" },
+      images: ["https://example.test/main.jpg"],
+      skus: [{ seller_sku: "sku-1", price: 388.5, quantity: 1, attributes: { color_family: "Green" }, images: ["https://example.test/sku.jpg"], package_weight: 33, package_content: "Box" }]
+    });
+    expect(payload).toContain("<PrimaryCategory>6614</PrimaryCategory>");
+    expect(payload).toContain("<name>A&amp;B &lt;demo&gt;</name>");
+    expect(payload).toContain("<brand>Remark</brand>");
+    expect(payload).toContain("<Image>https://example.test/main.jpg</Image>");
+    expect(payload).toContain("<SellerSku>sku-1</SellerSku>");
+    expect(payload).toContain("<color_family>Green</color_family>");
+    expect(payload).toContain("<package_weight>33</package_weight>");
   });
   it("redacts secrets in nested objects, JSON strings, URLs, and bearer messages", () => {
     expect(sanitizeValue({ access_token: "secret", nested: { value: "https://x.test/?sign=abc&access_token=def" }, json: '{"refresh_token":"refresh"}' })).toEqual({ access_token: "[REDACTED]", nested: { value: "https://x.test/?sign=[REDACTED]&access_token=[REDACTED]" }, json: { refresh_token: "[REDACTED]" } });
