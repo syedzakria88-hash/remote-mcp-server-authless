@@ -253,5 +253,9 @@ export class DarazClient {
   getAttributes(categoryId: string) { return this.request({ path: "/category/attributes/get", params: { primary_category_id: categoryId } }); }
   listOrders(params: Record<string, unknown> = {}) { return this.request({ path: "/orders/get", params: validateOrderListParams(params) }); }
   getOrder(orderId: string) { return this.request({ path: "/order/get", params: { order_id: orderId } }); }
-  createProduct(payload: string, approval: string) { return this.request({ path: "/product/create", method: "POST", params: { payload: validateCreateProductPayload(payload, approval) } }); }
+  createProduct(payload: string, approval: string, writeMode?: string) {
+    const validatedPayload = validateCreateProductPayload(payload, approval);
+    if (writeMode?.trim().toLowerCase() !== "preview") throw new DarazApiError("Product creation is blocked unless the explicit Preview-only DARAZ_WRITE_MODE=preview setting is enabled");
+    return this.request({ path: "/product/create", method: "POST", params: { payload: validatedPayload } });
+  }
 }

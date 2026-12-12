@@ -168,7 +168,7 @@ function createServer() {
     if (bindings.DARAZ_WRITE_MODE?.trim().toLowerCase() !== "preview") {
       return { available: false, executable: false, approval_required: true, reason: "Product creation is blocked unless DARAZ_WRITE_MODE=preview is explicitly configured. Production writes are disabled by default and no Daraz request was sent." };
     }
-    return { available: true, executable: true, preview_only: false, result: await client.createProduct(payload, approval), warning: "A Daraz product-create request was sent to the configured Preview-authorized account." };
+    return { available: true, executable: true, preview_only: false, result: await client.createProduct(payload, approval, bindings.DARAZ_WRITE_MODE), warning: "A Daraz product-create request was sent to the configured Preview-authorized account." };
   });
   unavailable("daraz_update_product", "Product updates are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");
   unavailable("daraz_update_product_price", "Price updates are disabled until the official request contract and this app's permission are verified; no Daraz request is sent.");

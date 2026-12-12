@@ -147,7 +147,7 @@ describe("Daraz Pakistan client", () => {
     ]);
     expect(store.put).not.toHaveBeenCalled();
   });
-  it("sends the confirmed product-create POST only after approval and never writes KV", async () => {
+  it("sends the confirmed product-create POST only in explicit Preview mode and never writes KV", async () => {
     const store = kv(JSON.stringify({ access_token: "existing", account: "seller" }));
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toContain("https://api.daraz.pk/rest/product/create");
@@ -156,8 +156,17 @@ describe("Daraz Pakistan client", () => {
       return new Response(JSON.stringify({ code: "0", data: { item_id: "1" } }), { status: 200 });
     });
     const client = new DarazClient({ DARAZ_APP_KEY: "app", DARAZ_APP_SECRET: "secret", DARAZ_TOKENS: store }, fetchImpl as typeof fetch);
-    await expect(client.createProduct("<Request/>", "APPROVE THIS EXACT DARAZ PRODUCT CREATE")).resolves.toEqual({ item_id: "1" });
+    await expect(client.createProduct("<Request/>", "APPROVE THIS EXACT DARAZ PRODUCT CREATE", "preview")).resolves.toEqual({ item_id: "1" });
     expect(store.put).not.toHaveBeenCalled();
+  });
+  it("blocks product-create POSTs unless Preview mode is explicitly enabled", async () => {
+    const store = kv(JSON.stringify({ access_token: "existing", account: "seller" }));
+    const fetchImpl = vi.fn();
+    const client = new DarazClient({ DARAZ_APP_KEY: "app", DARAZ_APP_SECRET: "secret", DARAZ_TOKENS: store }, fetchImpl as typeof fetch);
+    const approval = "APPROVE THIS EXACT DARAZ PRODUCT CREATE";
+    expect(() => client.createProduct("<Request/>", approval)).toThrow("Preview-only");
+    expect(() => client.createProduct("<Request/>", approval, "production")).toThrow("Preview-only");
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
   it("rejects expired authorization without writing", async () => {
     const store = kv(JSON.stringify({ access_token: "existing", expires_at_ms: Date.now() - 1 }));
