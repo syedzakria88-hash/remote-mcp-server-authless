@@ -13,11 +13,15 @@ import {
 } from "./daraz";
 import { makePreview, phase2Tools } from "./phase2";
 import { bearerTokenFromRequest, constantTimeEqual } from "./security";
+import { createPreviewState, verifyPreviewState, signRelayRequest, verifyRelayRequest } from "./oauth-routing";
 
 interface WorkerBindings extends DarazBindings {
   MCP_AUTH_TOKEN?: string;
   DARAZ_WRITE_MODE?: string;
   DARAZ_OAUTH_CALLBACK_URL?: string;
+  DARAZ_OAUTH_ROUTING_SECRET?: string;
+  DARAZ_OAUTH_ROUTING_MODE?: string;
+  DARAZ_PREVIEW_RELAY_URL?: string;
 }
 
 const bindings = env as unknown as WorkerBindings;
@@ -45,18 +49,12 @@ async function isAuthorized(request: Request): Promise<boolean> {
   return presented ? constantTimeEqual(presented, configured) : false;
 }
 
-async function handleDarazCallback(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const code = url.searchParams.get("code");
-  const returnedState = url.searchParams.get("state");
-  const stateKey = returnedState ? `daraz_oauth_state:${returnedState}` : null;
-  const savedState = stateKey ? await bindings.DARAZ_TOKENS.get(stateKey) : null;
 
-  if (!code || !returnedState || !savedState || returnedState !== savedState) {
-    return new Response("Authorization failed. Please generate a new authorization link.", { status: 400 });
-  }
-  await bindings.DARAZ_TOKENS.delete(stateKey as string);
+const ROUTING_MODE = bindings.DARAZ_OAUTH_ROUTING_MODE?.trim() ?? "production";
+const ROUTING_SECRET = bindings.DARAZ_OAUTH_ROUTING_SECRET?.trim() ?? "";
+const PREVIEW_RELAY_URL = bindings.DARAZ_PREVIEW_RELAY_URL?.trim() ?? "";
 
+async function exchangeDarazCode(code: string): Promise<Response> {
   const path = "/auth/token/create";
   const params: Record<string, string> = {
     app_key: bindings.DARAZ_APP_KEY.trim(),
@@ -86,6 +84,88 @@ async function handleDarazCallback(request: Request): Promise<Response> {
   }
 }
 
+async function handlePreviewRelay(request: Request): Promise<Response> {
+  if (ROUTING_MODE !== "preview" || !ROUTING_SECRET) {
+    return new Response("Not found", { status: 404 });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await request.json() as Record<string, unknown>;
+  } catch {
+    return new Response("Invalid relay request.", { status: 400 });
+  }
+
+  const { code, state, timestamp, signature } = body;
+  if (
+    typeof code !== "string" || !code ||
+    typeof state !== "string" ||
+    typeof timestamp !== "string" ||
+    typeof signature !== "string"
+  ) return new Response("Invalid relay request.", { status: 400 });
+
+  if (
+    !(await verifyRelayRequest(code, state, timestamp, signature, ROUTING_SECRET)) ||
+    !(await verifyPreviewState(state, ROUTING_SECRET))
+  ) return new Response("Relay authentication failed.", { status: 401 });
+
+  const stateKey = `daraz_oauth_state:${state}`;
+  const savedState = await bindings.DARAZ_TOKENS.get(stateKey);
+  if (!savedState || savedState !== state) {
+    return new Response("Authorization state is invalid or already used.", { status: 400 });
+  }
+
+  await bindings.DARAZ_TOKENS.delete(stateKey);
+  return exchangeDarazCode(code);
+}
+
+async function handleDarazCallback(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const code = url.searchParams.get("code");
+  const returnedState = url.searchParams.get("state");
+
+  if (!code || !returnedState) {
+    return new Response("Authorization failed. Required parameters are missing.", { status: 400 });
+  }
+
+  if (returnedState.startsWith("preview.")) {
+    if (ROUTING_MODE !== "production" || !ROUTING_SECRET || !PREVIEW_RELAY_URL) {
+      return new Response("Preview authorization relay is not configured.", { status: 503 });
+    }
+    if (!(await verifyPreviewState(returnedState, ROUTING_SECRET))) {
+      return new Response("Authorization state is invalid.", { status: 401 });
+    }
+
+    const timestamp = Date.now().toString();
+    const signature = await signRelayRequest(code, returnedState, timestamp, ROUTING_SECRET);
+
+    try {
+      const relay = await fetch(PREVIEW_RELAY_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, state: returnedState, timestamp, signature })
+      });
+      if (!relay.ok) {
+        console.error("Preview OAuth relay failed", { status: relay.status });
+        return new Response("Preview authorization could not be completed.", { status: 502 });
+      }
+      return new Response("Preview Daraz seller authorization successful. You can close this page.", { status: 200 });
+    } catch {
+      console.error("Preview OAuth relay network error");
+      return new Response("Preview authorization relay is unavailable.", { status: 502 });
+    }
+  }
+
+  const stateKey = `daraz_oauth_state:${returnedState}`;
+  const savedState = await bindings.DARAZ_TOKENS.get(stateKey);
+  if (!savedState || returnedState !== savedState) {
+    return new Response("Authorization failed. Please generate a new authorization link.", { status: 400 });
+  }
+
+  await bindings.DARAZ_TOKENS.delete(stateKey);
+  return exchangeDarazCode(code);
+}
+
 function createServer() {
   const server = new McpServer({ name: "Daraz Seller Assistant", version: "2.0.0" });
   const client = new DarazClient(bindings);
@@ -94,14 +174,24 @@ function createServer() {
     description: "Generate a secure link to authorize the existing Daraz Pakistan seller account.",
     inputSchema: z.object({})
   }, async () => {
-    if (CALLBACK_URL !== "https://daraz-seller-assistant-upgrade-remote-mcp-server-authless.syed-zakria88.workers.dev/daraz/callback") {
-      return textResult({ error: "Preview Daraz OAuth callback URL is missing or incorrect." });
+    if (!bindings.DARAZ_APP_KEY || !bindings.DARAZ_APP_SECRET) {
+      return textResult({ error: "Daraz application is not configured." });
     }
-    if (!bindings.DARAZ_APP_KEY) return textResult({ error: "Daraz application is not configured" });
-    const state = crypto.randomUUID();
+    if (ROUTING_MODE !== "preview" || !ROUTING_SECRET) {
+      return textResult({ error: "Preview OAuth routing is not configured." });
+    }
+    const callbackUrl = "https://remote-mcp-server-authless.syed-zakria88.workers.dev/daraz/callback";
+    const state = await createPreviewState(ROUTING_SECRET);
     await bindings.DARAZ_TOKENS.put(`daraz_oauth_state:${state}`, state, { expirationTtl: 600 });
     const authUrl = new URL("https://api.daraz.pk/oauth/authorize");
-    authUrl.search = new URLSearchParams({ response_type: "code", force_auth: "true", redirect_uri: CALLBACK_URL, client_id: bindings.DARAZ_APP_KEY.trim(), country: "pk", state }).toString();
+    authUrl.search = new URLSearchParams({
+      response_type: "code",
+      force_auth: "true",
+      redirect_uri: callbackUrl,
+      client_id: bindings.DARAZ_APP_KEY.trim(),
+      country: "pk",
+      state
+    }).toString();
     return textResult({ authorization_url: authUrl.toString() });
   });
 
@@ -209,6 +299,10 @@ const handler = createMcpHandler(createServer);
 export default {
   async fetch(request: Request, workerEnv: unknown, ctx: ExecutionContext) {
     const url = new URL(request.url);
+    if (url.pathname === "/daraz/oauth-relay") {
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      return handlePreviewRelay(request);
+    }
     if (url.pathname === "/daraz/callback") {
       if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
       return handleDarazCallback(request);
