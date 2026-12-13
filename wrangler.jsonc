@@ -19,6 +19,9 @@
         "binding": "DARAZ_TOKENS",
         "id": "010618b85909450e9b625df155716f68"
       }
-    ]
+    ],
+    "vars": {
+      "DARAZ_OAUTH_ROUTING_MODE": "preview"
+    }
   }
 }
